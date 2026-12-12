@@ -23,6 +23,7 @@ const NAV_GROUPS = [
   {
     group: "校验与综合",
     items: [
+      { to: "/wmiss", label: "写缺失口径" },
       { to: "/batch", label: "成批轨检" },
       { to: "/waves", label: "时序采样" },
       { to: "/synth", label: "综合净查" },
@@ -53,10 +54,10 @@ function safeText(val) {
 }
 
 function cellBadgeClass(text) {
-  if (text === "通过" || text === "合规" || text === "命中" || text === "全套通过" || text === "正常返回" || text === "已清除") {
+  if (text === "通过" || text === "合规" || text === "命中" || text === "全套通过" || text === "正常返回" || text === "已清除" || text === "绿灯" || text === "成立" || text === "双档互斥一致" || text === "双档互斥") {
     return "cell-pill tone-ok";
   }
-  if (text === "未通过" || text === "异常" || text === "报错返回" || text === "超时触发" || text === "已锁存") {
+  if (text === "未通过" || text === "异常" || text === "报错返回" || text === "超时触发" || text === "已锁存" || text === "口径背离" || text === "不成立" || text === "冲突") {
     return "cell-pill tone-bad";
   }
   if (text === "缺失回填" || text === "缺失触发替换" || text === "整行回填" || text === "缺失") {
@@ -475,7 +476,18 @@ export default function App() {
           <Route path="/maint" element={<ViewPage endpoint="/api/maint" title="清行冲刷" runLabel="运行维护冲刷验证" />} />
           <Route path="/watchdog" element={<ViewPage endpoint="/api/watchdog" title="总线守望" runLabel="运行异常守望验证" />} />
           <Route path="/dual" element={<ViewPage endpoint="/api/dual" title="双核隔墙" runLabel="运行双通道隔离验证" />} />
-          <Route path="/batch" element={<ViewPage endpoint="/api/batch" title="成批轨检" runLabel="重跑全部六套激励" />} />
+          <Route
+            path="/wmiss"
+            element={
+              <ViewPage
+                endpoint="/api/wmiss"
+                title="写缺失口径"
+                runLabel="重跑写缺失双档验证"
+                secondaryTitle="装行/写穿两档计数汇总"
+              />
+            }
+          />
+          <Route path="/batch" element={<ViewPage endpoint="/api/batch" title="成批轨检" runLabel="重跑全部七套激励" />} />
           <Route path="/waves" element={<ViewPage endpoint="/api/waves" title="时序采样" runLabel="重新采样仿真波形" />} />
           <Route path="/synth" element={<ViewPage endpoint="/api/synth" title="综合净查" runLabel="执行逻辑综合净查" />} />
           <Route path="/verdict" element={<ViewPage endpoint="/api/verdict" title="联检终评" runLabel="一键全量联检" />} />

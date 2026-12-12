@@ -46,6 +46,7 @@ def overview_view() -> dict:
         "highlights": [
             "地址空间采用十四位字地址：高八位作标记，中间四位选组号，低两位定位行内字偏移。",
             "写命中默认采用写回策略并置位脏标志，缺失淘汰脏行时先经四字写回缓冲落盘再回填。",
+            "写缺失处置由编译宏在装行与写穿不装两档间切换：装行钩、旁路钩、后续读与黄金主存对读锁定同一口径。",
             "所有仿真激励均配套黄金参考主存，终局冲刷后逐字核对主存真值，并由综合净查把关零锁存器。",
         ],
         "table": {
@@ -364,6 +365,64 @@ def dual_view(force_run: bool = False) -> dict:
     }
 
 
+def wmiss_view(force_run: bool = False) -> dict:
+    ok, log = _ensure_log("run_wmiss.sh", "wmiss_alloc.log", force_run=force_run)
+    # run_wmiss.sh 同时产出装行/不装两份日志，合并解析以核对互斥口径
+    alloc_log = runner.read_run_log("wmiss_alloc.log")
+    bypass_log = runner.read_run_log("wmiss_bypass.log")
+    combined = "\n".join(p for p in (alloc_log, bypass_log) if p)
+    parsed = log_parser.parse_wmiss_log(combined)
+
+    alloc_summary = parsed["summaries"].get("alloc", {})
+    bypass_summary = parsed["summaries"].get("bypass", {})
+    alloc_ok = "SIM_PASS" in alloc_log
+    bypass_ok = "SIM_PASS" in bypass_log
+    final_ok = ok and alloc_ok and bypass_ok and parsed["mutex_ok"]
+
+    # 同组脏/干净邻路两档在口径对调后，装行结论必须成对互换
+    swap_pairs_ok = (
+        alloc_summary.get("fill", "0") not in ("", "0")
+        and bypass_summary.get("bypass", "0") not in ("", "0")
+        and alloc_summary.get("bypass", "1") == "0"
+        and bypass_summary.get("fill", "1") == "0"
+    )
+
+    return {
+        "title": "写缺失口径",
+        "subtitle": "同一份写缺失样本在装行与写穿两档下的互斥处置：装行钩、旁路钩、后续读与黄金主存四方对拍",
+        "status": "pass" if final_ok else "fail",
+        "metrics": [
+            {"label": "联检结论", "value": "双档互斥一致" if final_ok else "口径背离", "tone": "ok" if final_ok else "bad"},
+            {"label": "装行档装行计数", "value": alloc_summary.get("fill", "—"), "tone": "accent"},
+            {"label": "不装档旁路计数", "value": bypass_summary.get("bypass", "—"), "tone": "accent"},
+            {"label": "口径对调成对互换", "value": "成立" if swap_pairs_ok else "不成立", "tone": "ok" if swap_pairs_ok else "bad"},
+            {"label": "写命中对照档", "value": "绿灯" if final_ok else "异常", "tone": "ok" if final_ok else "bad"},
+            {"label": "钩计数互斥", "value": "通过" if parsed["mutex_ok"] else "冲突", "tone": "ok" if parsed["mutex_ok"] else "bad"},
+        ],
+        "highlights": [
+            "写缺失装行档：替换写回页必须核查到一次装行动作，慢存回填完毕后双路命中页对该地址的后续读直接命中，黄金主存对读等于装入片上的数据字。",
+            "写穿不装档：片上阵列不新增有效缓存行，后续同址读仍走缺失回填；慢存确认该字已写入，但双路命中页绝不虚报该行已装入片上。",
+            "四档样本（同组脏邻路、同组干净邻路、行内末尾字偏移、常规写命中对照）处置口径全程贯通，写命中对照档维持绿灯。",
+            "装行钩未接入、邻核旁听装行钩直通或黄金主存对读钩脱节时，本页与联检终评将同步亮红，杜绝仅因发生过写缺失就空过。",
+        ],
+        "table": {
+            "headers": ["样本档位", "缺失字地址", "组号", "行内字位", "处置口径", "装行计数", "旁路计数", "后续同址读", "写回计数"],
+            "rows": parsed["case_rows"],
+        },
+        "secondary_table": {
+            "headers": ["口径档位", "请求数", "读命中", "写命中", "缺失", "写回", "装行", "旁路", "偏差"],
+            "rows": [
+                ["写缺失装行", alloc_summary.get("req", "—"), alloc_summary.get("rd_hit", "—"),
+                 alloc_summary.get("wr_hit", "—"), alloc_summary.get("miss", "—"), alloc_summary.get("wb", "—"),
+                 alloc_summary.get("fill", "—"), alloc_summary.get("bypass", "—"), alloc_summary.get("errors", "—")],
+                ["写穿不装", bypass_summary.get("req", "—"), bypass_summary.get("rd_hit", "—"),
+                 bypass_summary.get("wr_hit", "—"), bypass_summary.get("miss", "—"), bypass_summary.get("wb", "—"),
+                 bypass_summary.get("fill", "—"), bypass_summary.get("bypass", "—"), bypass_summary.get("errors", "—")],
+            ],
+        },
+    }
+
+
 def batch_view(force_run: bool = False) -> dict:
     suites = [
         ("基础读写与双路命中", "run_basic.sh", "basic.log"),
@@ -372,6 +431,7 @@ def batch_view(force_run: bool = False) -> dict:
         ("按址失效与全片冲刷", "run_maint.sh", "maint.log"),
         ("总线异常与超时守望", "run_watchdog.sh", "watchdog.log"),
         ("双通道并行隔离对照", "run_dual.sh", "dual.log"),
+        ("写缺失双档互斥口径", "run_wmiss.sh", "wmiss_alloc.log"),
     ]
     rows = []
     pass_cnt = 0
@@ -465,31 +525,36 @@ def verdict_view(force_run: bool = False) -> dict:
 
     batch = batch_view(force_run=False)
     synth = synth_view(force_run=False)
+    wmiss = wmiss_view(force_run=False)
     prof_ok, _ = runner.run_script("check_profiles.sh")
 
     batch_ok = batch["status"] == "pass"
     synth_ok = synth["status"] == "pass"
-    final_ok = batch_ok and synth_ok and prof_ok and (all_ok is not False)
+    wmiss_ok = wmiss["status"] == "pass"
+    final_ok = batch_ok and synth_ok and prof_ok and wmiss_ok and (all_ok is not False)
 
     rows = [
-        ["01", "六套黄金主存仿真激励", "覆盖读写、替换、突发回填、维护、守望与双通道隔离", "通过" if batch_ok else "未通过"],
+        ["01", "七套黄金主存仿真激励", "覆盖读写、替换、突发回填、维护、守望、双通道隔离与写缺失双档", "通过" if batch_ok else "未通过"],
         ["02", "可综合零锁存器净查", "全核心模块层级综合，零隐含锁存器且零组合环路", "通过" if synth_ok else "未通过"],
-        ["03", "微架构配置方案完整性", "二十四组架构方案目录与基线配置齐备", "通过" if prof_ok else "未通过"],
+        ["03", "写缺失装行/写穿互斥口径", "装行钩、旁路钩、后续读与黄金主存对读锁定同一口径，对调成对互换", "通过" if wmiss_ok else "未通过"],
+        ["04", "微架构配置方案完整性", "二十四组架构方案目录与基线配置齐备", "通过" if prof_ok else "未通过"],
     ]
 
     return {
         "title": "联检终评",
-        "subtitle": "同步验证波形仿真、黄金主存一致性与综合零锁存三项硬指标",
+        "subtitle": "同步验证波形仿真、写缺失口径一致性、黄金主存对读与综合零锁存硬指标",
         "status": "pass" if final_ok else "fail",
         "metrics": [
             {"label": "终评结论", "value": "全项达标" if final_ok else "尚有缺口", "tone": "ok" if final_ok else "bad"},
-            {"label": "仿真检验", "value": "6/6 通过" if batch_ok else "未全过", "tone": "ok" if batch_ok else "bad"},
+            {"label": "仿真检验", "value": "7/7 通过" if batch_ok else "未全过", "tone": "ok" if batch_ok else "bad"},
             {"label": "综合净查", "value": "零锁存" if synth_ok else "未通过", "tone": "ok" if synth_ok else "bad"},
+            {"label": "写缺失口径", "value": "双档互斥" if wmiss_ok else "口径背离", "tone": "ok" if wmiss_ok else "bad"},
             {"label": "配置方案", "value": "24 组就绪" if prof_ok else "缺失", "tone": "ok" if prof_ok else "bad"},
         ],
         "highlights": [
-            "联检终评同时要求全部仿真激励通过、黄金主存零误差、逻辑综合零锁存器与配置目录完整，缺一不可。",
-            "点击上方“一键全量联检”可现场重跑全套仿真与综合流程并刷新所有页面数据。",
+            "联检终评同时要求全部仿真激励通过、写缺失装行/写穿两档互斥、黄金主存零误差、逻辑综合零锁存器与配置目录完整，缺一不可。",
+            "替换写回与慢存回填关于有无装行的表述，必须同双路命中的后续读表现及黄金主存对读锁定在同一装行口径下，终评才放行。",
+            "点击上方“一键全量联检”可现场重跑全套仿真与综合流程并刷新所有页面数据，冷启动后指示灯色仍遵循同一套写缺失处置口径。",
         ],
         "table": {
             "headers": ["编号", "验收项目", "检验标准", "终评结论"],

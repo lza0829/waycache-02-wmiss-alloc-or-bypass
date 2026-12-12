@@ -30,6 +30,77 @@ OP_LABELS = {
     "WRITE": "写入",
 }
 
+# 写缺失四档样本编号到中文档位名
+WMISS_CASE_LABELS = {
+    "1": "同组邻路已脏",
+    "2": "同组邻路干净",
+    "3": "行内末尾字偏移",
+}
+
+
+def parse_wmiss_log(log: str) -> dict:
+    """解析写缺失双口径仿真日志，返回两档口径的结构化结论与互斥核对结果。"""
+    mode_lines = parse_tagged_lines(log, "WMISS_POLICY")
+    case_lines = parse_tagged_lines(log, "WMISS_CASE")
+    summaries = parse_tagged_lines(log, "SUMMARY")
+
+    modes: dict[str, dict] = {}
+    for m in mode_lines:
+        mode_id = m.get("mode_id", "")
+        mode_key = "alloc" if mode_id == "1" else "bypass"
+        modes[mode_key] = {"mode_id": mode_id}
+
+    case_rows: list[list[str]] = []
+    for c in case_lines:
+        label_raw = c.get("label", "")
+        if label_raw in WMISS_CASE_LABELS:
+            label = WMISS_CASE_LABELS[label_raw]
+        elif label_raw == "write_hit_control":
+            label = "常规写命中对照"
+        else:
+            label = label_raw
+        policy_alloc = c.get("policy_alloc", "—")
+        mode_text = "写缺失装行" if policy_alloc == "1" else "写穿不装"
+        read_hit = "命中" if c.get("read_hit") == "1" else ("缺失" if "read_hit" in c else "—")
+        case_rows.append(
+            [
+                label,
+                c.get("miss_addr", c.get("addr", "—")),
+                f"第 {c.get('set', '—')} 组" if "set" in c else "对照样本",
+                f"字位 {c.get('off', '—')}" if "off" in c else "—",
+                mode_text,
+                c.get("fill", "0"),
+                c.get("bypass", "0"),
+                read_hit,
+                c.get("wb", "0"),
+            ]
+        )
+
+    summary_by_mode: dict[str, dict] = {}
+    for s in summaries:
+        mode_key = "alloc" if s.get("mode_id") == "1" else "bypass"
+        summary_by_mode[mode_key] = s
+
+    mutex_ok = True
+    for key, s in summary_by_mode.items():
+        fill = int(s.get("fill", "0") or "0")
+        bypass = int(s.get("bypass", "0") or "0")
+        fill_pulse = int(s.get("fill_pulse", "0") or "0")
+        bypass_pulse = int(s.get("bypass_pulse", "0") or "0")
+        if key == "alloc":
+            # 装行档：装行计数/钩脉冲必须为正，旁路必须恒零
+            mutex_ok &= fill > 0 and bypass == 0 and fill_pulse > 0 and bypass_pulse == 0
+        else:
+            # 不装档：旁路计数/钩脉冲必须为正，装行必须恒零
+            mutex_ok &= bypass > 0 and fill == 0 and bypass_pulse > 0 and fill_pulse == 0
+
+    return {
+        "modes": modes,
+        "case_rows": case_rows,
+        "summaries": summary_by_mode,
+        "mutex_ok": mutex_ok and len(summary_by_mode) == 2,
+    }
+
 
 def parse_tagged_lines(log: str, prefix: str) -> list[dict[str, str]]:
     items: list[dict[str, str]] = []

@@ -128,6 +128,16 @@ def api_batch_run():
     return _sanitize(views.batch_view(force_run=True))
 
 
+@app.get("/api/wmiss")
+def api_wmiss_get():
+    return _sanitize(views.wmiss_view(force_run=False))
+
+
+@app.post("/api/wmiss")
+def api_wmiss_run():
+    return _sanitize(views.wmiss_view(force_run=True))
+
+
 @app.get("/api/waves")
 def api_waves_get():
     return _sanitize(views.waves_view(force_run=False))

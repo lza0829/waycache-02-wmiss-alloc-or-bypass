@@ -27,6 +27,10 @@ module dual_bank_guard (
     input  wire                  a_mem_rsp_err,
     output wire [15:0]           a_cnt_miss,
     output wire [15:0]           a_cnt_wb,
+    output wire [15:0]           a_cnt_wmiss_fill,
+    output wire [15:0]           a_cnt_wmiss_bypass,
+    output wire                  a_line_alloc_pulse,
+    output wire                  a_bypass_wr_pulse,
 
     // 通道乙请求与应答
     input  wire                  b_req_valid,
@@ -49,7 +53,11 @@ module dual_bank_guard (
     input  wire [`WC_DATA_W-1:0] b_mem_rsp_rdata,
     input  wire                  b_mem_rsp_err,
     output wire [15:0]           b_cnt_miss,
-    output wire [15:0]           b_cnt_wb
+    output wire [15:0]           b_cnt_wb,
+    output wire [15:0]           b_cnt_wmiss_fill,
+    output wire [15:0]           b_cnt_wmiss_bypass,
+    output wire                  b_line_alloc_pulse,
+    output wire                  b_bypass_wr_pulse
 );
     waycache_top u_bank_alpha (
         .clk              (clk),
@@ -84,10 +92,14 @@ module dual_bank_guard (
         .cnt_wb           (a_cnt_wb),
         .cnt_maint        (),
         .cnt_way_conflict (),
+        .cnt_wmiss_fill   (a_cnt_wmiss_fill),
+        .cnt_wmiss_bypass (a_cnt_wmiss_bypass),
         .dbg_state        (),
         .dbg_victim_way   (),
         .dbg_hit_way      (),
-        .dbg_byte_parity  ()
+        .dbg_byte_parity  (),
+        .dbg_line_alloc_pulse (a_line_alloc_pulse),
+        .dbg_bypass_wr_pulse  (a_bypass_wr_pulse)
     );
 
     waycache_top u_bank_beta (
@@ -123,9 +135,13 @@ module dual_bank_guard (
         .cnt_wb           (b_cnt_wb),
         .cnt_maint        (),
         .cnt_way_conflict (),
+        .cnt_wmiss_fill   (b_cnt_wmiss_fill),
+        .cnt_wmiss_bypass (b_cnt_wmiss_bypass),
         .dbg_state        (),
         .dbg_victim_way   (),
         .dbg_hit_way      (),
-        .dbg_byte_parity  ()
+        .dbg_byte_parity  (),
+        .dbg_line_alloc_pulse (b_line_alloc_pulse),
+        .dbg_bypass_wr_pulse  (b_bypass_wr_pulse)
     );
 endmodule

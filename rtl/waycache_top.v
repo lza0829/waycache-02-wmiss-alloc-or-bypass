@@ -43,10 +43,15 @@ module waycache_top (
     output wire [15:0]           cnt_wb,
     output wire [15:0]           cnt_maint,
     output wire [15:0]           cnt_way_conflict,
+    output wire [15:0]           cnt_wmiss_fill,
+    output wire [15:0]           cnt_wmiss_bypass,
     output wire [3:0]            dbg_state,
     output wire                  dbg_victim_way,
     output wire                  dbg_hit_way,
-    output wire [3:0]            dbg_byte_parity
+    output wire [3:0]            dbg_byte_parity,
+    // 写缺失处置口径观测钩：line_alloc_pulse=片上装入有效行；bypass_wr_pulse=写缺失直捅慢存
+    output wire                  dbg_line_alloc_pulse,
+    output wire                  dbg_bypass_wr_pulse
 );
     reg [3:0]            state;
     reg [1:0]            lat_op;
@@ -274,10 +279,14 @@ module waycache_top (
     wire wd_timeout_hit;
 
     assign bus_waiting   = (state == `WC_ST_WB_REQ) || (state == `WC_ST_WB_WAIT)
-                        || (state == `WC_ST_REFILL_REQ) || (state == `WC_ST_REFILL_WAIT);
-    assign bus_progress  = ((state == `WC_ST_WB_REQ || state == `WC_ST_REFILL_REQ) && mem_req_ready)
-                        || ((state == `WC_ST_WB_WAIT || state == `WC_ST_REFILL_WAIT) && mem_rsp_valid);
-    assign bus_err_pulse = ((state == `WC_ST_WB_WAIT || state == `WC_ST_REFILL_WAIT) && mem_rsp_valid && mem_rsp_err);
+                        || (state == `WC_ST_REFILL_REQ) || (state == `WC_ST_REFILL_WAIT)
+                        || (state == `WC_ST_BYPASS_REQ) || (state == `WC_ST_BYPASS_WAIT);
+    assign bus_progress  = ((state == `WC_ST_WB_REQ || state == `WC_ST_REFILL_REQ
+                          || state == `WC_ST_BYPASS_REQ) && mem_req_ready)
+                        || ((state == `WC_ST_WB_WAIT || state == `WC_ST_REFILL_WAIT
+                          || state == `WC_ST_BYPASS_WAIT) && mem_rsp_valid);
+    assign bus_err_pulse = ((state == `WC_ST_WB_WAIT || state == `WC_ST_REFILL_WAIT
+                          || state == `WC_ST_BYPASS_WAIT) && mem_rsp_valid && mem_rsp_err);
 
     bus_watchdog u_bus_watchdog (
         .clk           (clk),
@@ -301,24 +310,41 @@ module waycache_top (
     reg inc_wb;
     reg inc_maint;
     reg inc_conflict;
+    reg inc_wmiss_fill;
+    reg inc_wmiss_bypass;
+
+    // 写缺失装行钩：REFILL_DONE 落定且为写缺失装行口径时拉高一个时钟拍
+    wire line_alloc_pulse;
+    assign line_alloc_pulse = (state == `WC_ST_REFILL_DONE) && (lat_op == `WC_OP_WRITE)
+                           && (`WC_WRITE_ALLOCATE == 1);
+    // 旁路直写钩：写穿不装口径下，直写请求被慢存接收的那一拍
+    wire bypass_wr_pulse;
+    assign bypass_wr_pulse = (state == `WC_ST_BYPASS_REQ) && mem_req_ready;
+
+    assign dbg_line_alloc_pulse = line_alloc_pulse;
+    assign dbg_bypass_wr_pulse  = bypass_wr_pulse;
 
     perf_counters u_perf_counters (
-        .clk              (clk),
-        .rst_n            (rst_n),
-        .inc_req          (inc_req),
-        .inc_rd_hit       (inc_rd_hit),
-        .inc_wr_hit       (inc_wr_hit),
-        .inc_miss         (inc_miss),
-        .inc_wb           (inc_wb),
-        .inc_maint        (inc_maint),
-        .inc_way_conflict (inc_conflict),
-        .cnt_req          (cnt_req),
-        .cnt_rd_hit       (cnt_rd_hit),
-        .cnt_wr_hit       (cnt_wr_hit),
-        .cnt_miss         (cnt_miss),
-        .cnt_wb           (cnt_wb),
-        .cnt_maint        (cnt_maint),
-        .cnt_way_conflict (cnt_way_conflict)
+        .clk               (clk),
+        .rst_n             (rst_n),
+        .inc_req           (inc_req),
+        .inc_rd_hit        (inc_rd_hit),
+        .inc_wr_hit        (inc_wr_hit),
+        .inc_miss          (inc_miss),
+        .inc_wb            (inc_wb),
+        .inc_maint         (inc_maint),
+        .inc_way_conflict  (inc_conflict),
+        .inc_wmiss_fill    (inc_wmiss_fill),
+        .inc_wmiss_bypass  (inc_wmiss_bypass),
+        .cnt_req           (cnt_req),
+        .cnt_rd_hit        (cnt_rd_hit),
+        .cnt_wr_hit        (cnt_wr_hit),
+        .cnt_miss          (cnt_miss),
+        .cnt_wb            (cnt_wb),
+        .cnt_maint         (cnt_maint),
+        .cnt_way_conflict  (cnt_way_conflict),
+        .cnt_wmiss_fill    (cnt_wmiss_fill),
+        .cnt_wmiss_bypass  (cnt_wmiss_bypass)
     );
 
     // 牺牲路有效脏态组合判断
@@ -345,6 +371,11 @@ module waycache_top (
         .byte_parity  (dbg_byte_parity),
         .sample_count ()
     );
+
+    // 写缺失且采用写穿不装口径时，跳过装行/替换写回，直接把该字写入下级慢存
+    wire wmiss_bypass_comb;
+    assign wmiss_bypass_comb = (state == `WC_ST_LOOKUP) && !hit_any
+                            && (lat_op == `WC_OP_WRITE) && (`WC_WRITE_ALLOCATE == 0);
 
     // 组合控制信号生成（所有信号均赋默认值，确保零锁存器）
     always @(*) begin
@@ -402,6 +433,8 @@ module waycache_top (
         inc_wb           = 1'b0;
         inc_maint        = 1'b0;
         inc_conflict     = 1'b0;
+        inc_wmiss_fill   = 1'b0;
+        inc_wmiss_bypass = 1'b0;
 
         case (state)
             `WC_ST_IDLE: begin
@@ -438,7 +471,10 @@ module waycache_top (
                     end
                 end else begin
                     inc_miss = 1'b1;
-                    if (victim_valid_dirty) begin
+                    if (wmiss_bypass_comb) begin
+                        // 写穿不装：不查牺牲路、不触发替换写回、不装行
+                        inc_wmiss_bypass = 1'b1;
+                    end else if (victim_valid_dirty) begin
                         wb_load_start = 1'b1;
                         wb_load_tag   = victim_tag_comb;
                         wb_load_set   = dec_set;
@@ -523,12 +559,31 @@ module waycache_top (
                 lru_touch_set = dec_set;
                 lru_touch_way = lat_victim_way;
                 if (lat_op == `WC_OP_WRITE) begin
+                    // 写缺失装行口径：回填整行后合并写入目标字并置脏，装行钩在此拍拉高
+                    inc_wmiss_fill = 1'b1;
                     data_wr_en   = 1'b1;
                     data_wr_set  = dec_set;
                     data_wr_way  = lat_victim_way;
                     data_wr_off  = dec_off;
                     data_wr_val  = lat_wdata;
                     data_wr_strb = lat_wstrb;
+                end
+            end
+
+            `WC_ST_BYPASS_REQ: begin
+                // 写穿不装：只把目标字直捅下级慢存，片上标记/数据阵列一律不动
+                mem_req_valid = 1'b1;
+                mem_req_write = 1'b1;
+                mem_req_addr  = lat_addr;
+                mem_req_wdata = lat_wdata;
+                if (wd_timeout_hit) begin
+                    rf_abort = 1'b1;
+                end
+            end
+
+            `WC_ST_BYPASS_WAIT: begin
+                if (wd_timeout_hit) begin
+                    rf_abort = 1'b1;
                 end
             end
 
@@ -614,6 +669,9 @@ module waycache_top (
                         rsp_hit   <= 1'b1;
                         rsp_rdata <= (lat_op == `WC_OP_READ) ? hit_rdata : {`WC_DATA_W{1'b0}};
                         state     <= `WC_ST_IDLE;
+                    end else if (wmiss_bypass_comb) begin
+                        // 写穿不装：锁存请求后直接进入单字直写，不读替换路、不装载缓存行
+                        state <= `WC_ST_BYPASS_REQ;
                     end else begin
                         lat_victim_way <= victim_way_comb;
                         if (victim_valid_dirty) begin
@@ -690,6 +748,30 @@ module waycache_top (
                     rsp_hit   <= 1'b0;
                     rsp_rdata <= (lat_op == `WC_OP_READ) ? rf_target_word : {`WC_DATA_W{1'b0}};
                     state     <= `WC_ST_IDLE;
+                end
+
+                `WC_ST_BYPASS_REQ: begin
+                    if (wd_timeout_hit) begin
+                        state <= `WC_ST_ERR_RSP;
+                    end else if (mem_req_ready) begin
+                        state <= `WC_ST_BYPASS_WAIT;
+                    end
+                end
+
+                `WC_ST_BYPASS_WAIT: begin
+                    if (wd_timeout_hit) begin
+                        state <= `WC_ST_ERR_RSP;
+                    end else if (mem_rsp_valid) begin
+                        if (mem_rsp_err) begin
+                            state <= `WC_ST_ERR_RSP;
+                        end else begin
+                            // 写穿不装收口：返回缺失口径应答，片上仍无该行
+                            rsp_valid <= 1'b1;
+                            rsp_hit   <= 1'b0;
+                            rsp_rdata <= {`WC_DATA_W{1'b0}};
+                            state     <= `WC_ST_IDLE;
+                        end
+                    end
                 end
 
                 `WC_ST_MAINT_INV: begin
